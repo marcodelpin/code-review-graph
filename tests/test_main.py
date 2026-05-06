@@ -213,6 +213,24 @@ class TestLongRunningToolsAreAsync:
                         f"getattr(crg_main, tool_name) instead."
                     )
 
+def _registered_tool_names(mcp) -> set[str]:
+    """Return the set of tool names currently registered on ``mcp``.
+
+    Works on both FastMCP 2.x (``mcp._tool_manager._tools`` dict) and
+    FastMCP 3.x (``mcp._local_provider._components`` dict, mixed-type
+    values filtered by ``isinstance(c, Tool)``).
+    """
+    if hasattr(mcp, "_local_provider"):
+        from fastmcp.tools import Tool as _Tool
+
+        return {
+            c.name
+            for c in mcp._local_provider._components.values()
+            if isinstance(c, _Tool)
+        }
+    return set(mcp._tool_manager._tools.keys())
+
+
 class TestApplyToolFilter:
     """Tests for _apply_tool_filter (``serve --tools`` / ``CRG_TOOLS``).
 
@@ -225,63 +243,75 @@ class TestApplyToolFilter:
     def _restore_tools(self):
         """Snapshot registered tools before test, restore after.
 
-        _apply_tool_filter calls ``mcp.remove_tool()`` which is
-        permanent.  We restore by re-adding from the saved snapshot.
+        _apply_tool_filter removes MCP tools permanently.  We restore by
+        re-adding from the saved snapshot.  Supports both FastMCP 2.x
+        (``mcp._tool_manager._tools``) and FastMCP 3.x
+        (``mcp._local_provider._components``).
         """
-        original = dict(crg_main.mcp._tool_manager._tools)
-        yield
-        crg_main.mcp._tool_manager._tools.clear()
-        crg_main.mcp._tool_manager._tools.update(original)
+        mcp = crg_main.mcp
+        if hasattr(mcp, "_local_provider"):
+            # FastMCP 3.x
+            from fastmcp.tools import Tool as _Tool
+
+            original = {
+                k: v
+                for k, v in mcp._local_provider._components.items()
+                if isinstance(v, _Tool)
+            }
+            yield
+            for k, v in original.items():
+                if k not in mcp._local_provider._components:
+                    mcp._local_provider.add_tool(v)
+        else:
+            # FastMCP 2.x
+            original = dict(mcp._tool_manager._tools)
+            yield
+            mcp._tool_manager._tools.clear()
+            mcp._tool_manager._tools.update(original)
 
     @pytest.fixture(autouse=True)
     def _clean_env(self, monkeypatch):
         """Ensure CRG_TOOLS is not set from the outer environment."""
         monkeypatch.delenv("CRG_TOOLS", raising=False)
 
-    @pytest.mark.asyncio
-    async def test_no_filter_keeps_all_tools(self):
+    def test_no_filter_keeps_all_tools(self):
         """When neither --tools nor CRG_TOOLS is set, all tools remain."""
-        before = set((await crg_main.mcp.get_tools()).keys())
+        before = _registered_tool_names(crg_main.mcp)
         crg_main._apply_tool_filter(None)
-        after = set((await crg_main.mcp.get_tools()).keys())
+        after = _registered_tool_names(crg_main.mcp)
         assert before == after
 
-    @pytest.mark.asyncio
-    async def test_filter_via_argument(self):
+    def test_filter_via_argument(self):
         """The ``tools`` argument keeps only the listed tools."""
         keep = "query_graph_tool,semantic_search_nodes_tool"
         crg_main._apply_tool_filter(keep)
-        remaining = set((await crg_main.mcp.get_tools()).keys())
+        remaining = _registered_tool_names(crg_main.mcp)
         assert remaining == {"query_graph_tool", "semantic_search_nodes_tool"}
 
-    @pytest.mark.asyncio
-    async def test_filter_via_env_var(self, monkeypatch):
+    def test_filter_via_env_var(self, monkeypatch):
         """The ``CRG_TOOLS`` env var works as fallback."""
         monkeypatch.setenv("CRG_TOOLS", "query_graph_tool")
         crg_main._apply_tool_filter(None)
-        remaining = set((await crg_main.mcp.get_tools()).keys())
+        remaining = _registered_tool_names(crg_main.mcp)
         assert remaining == {"query_graph_tool"}
 
-    @pytest.mark.asyncio
-    async def test_argument_takes_precedence_over_env(self, monkeypatch):
+    def test_argument_takes_precedence_over_env(self, monkeypatch):
         """CLI --tools wins over CRG_TOOLS env var."""
         monkeypatch.setenv("CRG_TOOLS", "list_repos_tool")
         crg_main._apply_tool_filter("query_graph_tool")
-        remaining = set((await crg_main.mcp.get_tools()).keys())
+        remaining = _registered_tool_names(crg_main.mcp)
         assert remaining == {"query_graph_tool"}
 
-    @pytest.mark.asyncio
-    async def test_empty_string_is_noop(self):
+    def test_empty_string_is_noop(self):
         """An empty string should not remove all tools."""
-        before = set((await crg_main.mcp.get_tools()).keys())
+        before = _registered_tool_names(crg_main.mcp)
         crg_main._apply_tool_filter("")
-        after = set((await crg_main.mcp.get_tools()).keys())
+        after = _registered_tool_names(crg_main.mcp)
         assert before == after
 
-    @pytest.mark.asyncio
-    async def test_whitespace_handling(self):
+    def test_whitespace_handling(self):
         """Spaces around tool names are stripped."""
         crg_main._apply_tool_filter(" query_graph_tool , semantic_search_nodes_tool ")
-        remaining = set((await crg_main.mcp.get_tools()).keys())
+        remaining = _registered_tool_names(crg_main.mcp)
         assert remaining == {"query_graph_tool", "semantic_search_nodes_tool"}
 

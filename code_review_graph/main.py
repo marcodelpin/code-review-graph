@@ -942,10 +942,22 @@ def _apply_tool_filter(tools: str | None = None) -> None:
     allowed = {t.strip() for t in raw.split(",") if t.strip()}
     if not allowed:
         return
-    registered = list(mcp._tool_manager._tools.keys())
+    # FastMCP 3.x stores components in mcp._local_provider._components
+    # (dict keyed by "tool:name", values include Tool, Resource, Prompt).
+    # FastMCP 2.x exposed mcp._tool_manager._tools — kept as fallback.
+    try:
+        from fastmcp.tools import Tool as _Tool  # FastMCP 3.x
+        components = mcp._local_provider._components.values()
+        registered = sorted({c.name for c in components if isinstance(c, _Tool)})
+    except (AttributeError, ImportError):
+        # FastMCP 2.x fallback
+        registered = list(mcp._tool_manager._tools.keys())  # type: ignore[attr-defined]
     for name in registered:
         if name not in allowed:
-            mcp.remove_tool(name)
+            try:
+                mcp._local_provider.remove_tool(name)  # FastMCP 3.x preferred
+            except AttributeError:
+                mcp.remove_tool(name)  # FastMCP 2.x / deprecated 3.x path
 
 
 
